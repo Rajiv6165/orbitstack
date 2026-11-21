@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from app.core.logging import RequestTracingMiddleware, setup_json_logging
+from app.core.telemetry import setup_telemetry
 from app.schemas.notification import NotificationListResponse
 from app.services.subscriber import received_events, subscribe_and_listen
 
@@ -47,6 +48,9 @@ app = FastAPI(
     openapi_tags=tags_metadata,
     lifespan=lifespan,
 )
+
+# Initialize OpenTelemetry distributed tracing
+setup_telemetry(service_name="notification-service", app=app)
 
 # Add request tracing middleware for X-Request-ID propagation
 app.add_middleware(RequestTracingMiddleware, service_name="notification-service")

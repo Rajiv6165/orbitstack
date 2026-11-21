@@ -5,6 +5,7 @@ import uuid
 from contextvars import ContextVar
 
 from fastapi import Request
+from opentelemetry import trace
 from pythonjsonlogger import jsonlogger
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -42,6 +43,7 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
     """
     Middleware that extracts or generates a unique X-Request-ID,
     binds it to the request context for structured logging,
+    attaches it to the active OpenTelemetry span for log-trace correlation,
     and returns it in the HTTP response headers.
     """
 
@@ -54,6 +56,13 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
         request_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
         token = request_id_var.set(request_id)
         start_time = time.perf_counter()
+
+        # Attach request_id to active OpenTelemetry span for trace-log correlation
+        current_span = trace.get_current_span()
+        if current_span and current_span.is_recording():
+            current_span.set_attribute("request_id", request_id)
+            current_span.set_attribute("x_request_id", request_id)
+            current_span.set_attribute("http.request_id", request_id)
 
         self.logger.info(
             "HTTP Request Received",
@@ -69,6 +78,13 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
+            # Re-ensure span attributes on completion
+            current_span = trace.get_current_span()
+            if current_span and current_span.is_recording():
+                current_span.set_attribute("request_id", request_id)
+                current_span.set_attribute("x_request_id", request_id)
+                current_span.set_attribute("http.request_id", request_id)
+
             self.logger.info(
                 "HTTP Request Completed",
                 extra={
@@ -83,6 +99,13 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
             return response
         except Exception as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+
+            current_span = trace.get_current_span()
+            if current_span and current_span.is_recording():
+                current_span.set_attribute("request_id", request_id)
+                current_span.set_attribute("x_request_id", request_id)
+                current_span.set_attribute("http.request_id", request_id)
+
             self.logger.error(
                 "HTTP Request Failed",
                 extra={

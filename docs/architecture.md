@@ -26,6 +26,10 @@ flowchart TD
         NotifySvc["notification-service (FastAPI)\nPort 8004"]
     end
 
+    subgraph Observability["Observability Layer"]
+        Jaeger["Jaeger All-in-One\n(OTLP gRPC Port 4317 / UI Port 16686)"]
+    end
+
     subgraph Pooling["Connection Pooling Layer"]
         PgBouncer["PgBouncer (Transaction Mode)\nPort 6432"]
     end
@@ -44,6 +48,12 @@ flowchart TD
     Ingress -->|/api/catalog| CatalogSvc
     Ingress -->|/api/orders| OrderSvc
     Ingress -->|/api/notification| NotifySvc
+
+    %% Service to Observability (OpenTelemetry OTLP)
+    AuthSvc -.->|OTLP gRPC / Port 4317| Jaeger
+    CatalogSvc -.->|OTLP gRPC / Port 4317| Jaeger
+    OrderSvc -.->|OTLP gRPC / Port 4317| Jaeger
+    NotifySvc -.->|OTLP gRPC / Port 4317| Jaeger
 
     %% Service to Connection Pooler
     AuthSvc -->|SQLModel / Port 6432| PgBouncer
@@ -255,3 +265,114 @@ In `catalog-service`, database connections are segregated into two dedicated eng
 - **Read-After-Write Consistency**: When an order reserves inventory via `PATCH /products/{id}/stock`, immediate verification reads within the same request lifecycle or within a short time window ($\le 2$ seconds) are pinned to the primary engine to prevent dirty reads caused by asynchronous WAL replication lag.
 - **Replica Lag Health Checking**: Kubernetes readiness probes on the `postgres-ro` service query `pg_stat_replication` (`replay_lag_bytes` and `replay_lag_seconds`). If a replica lags behind the primary by more than a defined threshold (e.g., 500 ms or 16 MB WAL), the probe fails and Kubernetes automatically removes the replica from the service endpoint until it catches up.
 - **Graceful Failover**: If the primary instance fails, automated orchestrators (such as Patroni or cloud-managed multi-AZ failover) promote a replica to primary and update the DNS or PgBouncer upstream host dynamically without requiring application pod redeployment.
+
+---
+
+## 5. Distributed Tracing & Jaeger Operations
+
+OrbitStack implements end-to-end distributed tracing across all four microservices using **OpenTelemetry (OTel)**, exporting standard OTLP telemetry to a **Jaeger All-in-One** collector.
+
+### 5.1 Telemetry Architecture
+
+Every microservice automatically instruments its complete request and query path:
+- **FastAPI Instrumentation (`FastAPIInstrumentor`)**: Automatically extracts inbound W3C `traceparent` context and records server spans (`POST /orders/`, `POST /auth/validate`, `GET /products/{id}`). A server request hook inspects `X-Request-ID` and sets span attributes `request_id` and `x_request_id`.
+- **HTTPX Client Instrumentation (`HTTPXClientInstrumentor`)**: Intercepts outbound inter-service HTTP calls (`order-service` calling `auth-service` and `catalog-service`), injects `traceparent` headers into outbound requests, and generates client spans.
+- **SQLAlchemy Instrumentation (`SQLAlchemyInstrumentor`)**: Wraps database engines (`auth_db`, `catalog_db`, `order_db`), generating child spans for SQL statements (`SELECT`, `INSERT`, `UPDATE`) with execution duration and statement details.
+- **OTLP gRPC Exporter (`OTLPSpanExporter`)**: Emits batches of completed spans asynchronously via OTLP gRPC on port `4317` to Jaeger (`http://jaeger:4317`).
+
+```mermaid
+flowchart LR
+    subgraph Services["Microservices"]
+        OrderSvc["order-service\n(FastAPI + HTTPX + SQLAlchemy)"]
+        AuthSvc["auth-service\n(FastAPI + SQLAlchemy)"]
+        CatalogSvc["catalog-service\n(FastAPI + SQLAlchemy)"]
+    end
+
+    subgraph JaegerCollector["Jaeger All-in-One"]
+        OTLPReceiver["OTLP Receiver\n(:4317 gRPC / :4318 HTTP)"]
+        TraceStorage["In-Memory Trace Store"]
+        JaegerUI["Jaeger Web UI\n(:16686)"]
+        OTLPReceiver --> TraceStorage
+        TraceStorage --> JaegerUI
+    end
+
+    OrderSvc -->|1. POST /orders/| OrderSvc
+    OrderSvc -->|2. HTTP Call + traceparent| AuthSvc
+    OrderSvc -->|3. HTTP Call + traceparent| CatalogSvc
+    OrderSvc -.->|OTLP Spans| OTLPReceiver
+    AuthSvc -.->|OTLP Spans| OTLPReceiver
+    CatalogSvc -.->|OTLP Spans| OTLPReceiver
+```
+
+### 5.2 Accessing the Jaeger UI
+
+#### Local Docker Compose
+Open your browser and navigate to:
+```
+http://localhost:16686
+```
+
+#### Kubernetes Cluster
+Port-forward the Jaeger service to your local workstation:
+```bash
+kubectl port-forward -n orbitstack svc/jaeger 16686:16686
+```
+Then access `http://localhost:16686` in your browser.
+
+---
+
+### 5.3 Finding the Order Trace (`auth` $\rightarrow$ `catalog` $\rightarrow$ `order`)
+
+When a client places an order (`POST /orders/`), `order-service` orchestrates downstream calls to `auth-service` and `catalog-service`. OpenTelemetry links these operations into a single distributed trace.
+
+#### Step 1: Open the Search Pane
+In the Jaeger UI header, ensure you are on the **Search** tab.
+
+#### Step 2: Select the Originating Service
+- In the **Service** dropdown, select `order-service`.
+- In the **Operation** dropdown, select `POST /orders/` (or leave as `all`).
+
+#### Step 3: Filter by `X-Request-ID` or Tags (Log-Trace Correlation)
+To locate the exact trace corresponding to a specific request log line:
+1. In your service logs, locate the `request_id` field (e.g. `req-4a8b2c9d1e3f`):
+   ```json
+   {"timestamp": "2026-11-21T18:30:00Z", "level": "INFO", "service": "order-service", "message": "HTTP Request Completed", "request_id": "req-4a8b2c9d1e3f", "status_code": 201}
+   ```
+2. In Jaeger's **Tags** search input, enter:
+   ```text
+   request_id=req-4a8b2c9d1e3f
+   ```
+   *(Or alternatively: `http.status_code=201` or `x_request_id=req-4a8b2c9d1e3f`)*
+3. Click **Find Traces**.
+
+#### Step 4: Inspect the Distributed Trace Hierarchy
+Click on the matched trace to view its detailed waterfall span timeline. A typical order placement displays the following coordinated hierarchy across 3 microservices and their database engines:
+
+```text
+order-service: POST /orders/ (Root Span)
+│
+├── order-service: POST http://auth-service:8000/auth/validate (HTTPX Client Span)
+│   └── auth-service: POST /auth/validate (FastAPI Server Span)
+│       └── auth-service: SELECT user.id, user.email, ... (SQLAlchemy DB Span)
+│
+├── order-service: GET http://catalog-service:8000/products/1 (HTTPX Client Span)
+│   └── catalog-service: GET /products/{product_id} (FastAPI Server Span)
+│       └── catalog-service: SELECT product.id, product.stock, ... (SQLAlchemy DB Span)
+│
+├── order-service: PATCH http://catalog-service:8000/products/1/stock (HTTPX Client Span)
+│   └── catalog-service: PATCH /products/{product_id}/stock (FastAPI Server Span)
+│       ├── catalog-service: SELECT product.id, ... (SQLAlchemy DB Span)
+│       └── catalog-service: UPDATE product SET stock=... (SQLAlchemy DB Span)
+│
+└── order-service: INSERT INTO orders (product_id, quantity, ...) (SQLAlchemy DB Span)
+```
+
+#### Step 5: Trace & Log Correlation Verification
+Click on any span (such as `order-service: POST /orders/` or `auth-service: POST /auth/validate`) and expand the **Tags** section:
+- `request_id`: Displays the exact `req-...` identifier matching the application JSON logs.
+- `x_request_id`: Displays the propagated HTTP header.
+- `http.method`: `POST` / `GET` / `PATCH`.
+- `http.status_code`: `200` / `201`.
+- `db.system`: `postgresql`.
+- `db.statement`: Parametrized SQL statement executed on the database.
+

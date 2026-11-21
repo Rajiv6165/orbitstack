@@ -30,6 +30,13 @@ spec:
                 configMapKeyRef:
                   name: orbitstack-config
                   key: REDIS_URL
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: orbitstack-config
+                  key: OTEL_EXPORTER_OTLP_ENDPOINT
+            - name: OTEL_SERVICE_NAME
+              value: "notification-service"
           resources:
             requests:
               cpu: 50m

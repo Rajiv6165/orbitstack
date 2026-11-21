@@ -30,6 +30,13 @@ spec:
                 secretKeyRef:
                   name: orbitstack-secrets
                   key: DATABASE_URL_CATALOG
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: orbitstack-config
+                  key: OTEL_EXPORTER_OTLP_ENDPOINT
+            - name: OTEL_SERVICE_NAME
+              value: "catalog-service"
           resources:
             requests:
               cpu: 100m

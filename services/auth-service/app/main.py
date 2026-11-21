@@ -4,7 +4,8 @@ from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from app.core.logging import RequestTracingMiddleware, setup_json_logging
-from app.db.session import create_db_and_tables
+from app.core.telemetry import setup_telemetry
+from app.db.session import create_db_and_tables, engine
 from app.routers import auth
 
 # Initialize structured JSON logging
@@ -40,6 +41,9 @@ app = FastAPI(
     openapi_tags=tags_metadata,
     lifespan=lifespan,
 )
+
+# Initialize OpenTelemetry distributed tracing
+setup_telemetry(service_name="auth-service", app=app, engine=engine)
 
 # Add request tracing middleware for X-Request-ID propagation
 app.add_middleware(RequestTracingMiddleware, service_name="auth-service")

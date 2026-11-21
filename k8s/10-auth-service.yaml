@@ -45,6 +45,13 @@ spec:
                 configMapKeyRef:
                   name: orbitstack-config
                   key: ACCESS_TOKEN_EXPIRE_MINUTES
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: orbitstack-config
+                  key: OTEL_EXPORTER_OTLP_ENDPOINT
+            - name: OTEL_SERVICE_NAME
+              value: "auth-service"
           resources:
             requests:
               cpu: 100m
