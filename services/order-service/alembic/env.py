@@ -5,6 +5,7 @@ from sqlalchemy import engine_from_config, pool
 from alembic import context
 
 from app.models.order import Order  # noqa: F401
+from app.models.outbox import Outbox  # noqa: F401
 from sqlmodel import SQLModel
 
 config = context.config

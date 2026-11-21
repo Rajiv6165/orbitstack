@@ -4,33 +4,29 @@ import os
 import uuid
 
 import httpx
-import redis
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
 from app.core.logging import request_id_var
 from app.models.order import Order
+from app.models.outbox import Outbox
 from app.schemas.order import OrderCreate
+from app.services.outbox_publisher import _get_redis, outbox_publisher
 
 logger = logging.getLogger(__name__)
 
 AUTH_SERVICE_URL: str = os.getenv("AUTH_SERVICE_URL", "http://auth-service:8000")
 CATALOG_SERVICE_URL: str = os.getenv("CATALOG_SERVICE_URL", "http://catalog-service:8000")
-REDIS_URL: str = os.getenv("REDIS_URL", "redis://redis:6379")
-
-
-def _get_redis() -> redis.Redis:
-    return redis.from_url(REDIS_URL, decode_responses=True)
 
 
 async def place_order(session: Session, payload: OrderCreate, token: str) -> Order:
     """
-    Orchestrates a complete order placement:
+    Orchestrates a complete order placement using the Transactional Outbox pattern:
     1. Validate JWT via auth-service
     2. Fetch product + verify stock via catalog-service
     3. Decrement stock in catalog-service
-    4. Persist order record
-    5. Publish order.created event to Redis
+    4. Persist Order entity AND Outbox event in the same DB transaction atomically
+    5. Notify background publisher to dispatch the event to Redis Pub/Sub
 
     Propagates X-Request-ID header across all downstream HTTP calls and Redis Pub/Sub event payloads.
     """
@@ -102,7 +98,7 @@ async def place_order(session: Session, payload: OrderCreate, token: str) -> Ord
         )
         stock_resp.raise_for_status()
 
-    # ── Step 4: Persist order ─────────────────────────────────────────────────
+    # ── Step 4: Persist Order & Outbox event atomically ───────────────────────
     order = Order(
         product_id=payload.product_id,
         quantity=payload.quantity,
@@ -111,10 +107,8 @@ async def place_order(session: Session, payload: OrderCreate, token: str) -> Ord
         status="confirmed",
     )
     session.add(order)
-    session.commit()
-    session.refresh(order)
+    session.flush()  # Populates order.id before commit
 
-    # ── Step 5: Publish event ─────────────────────────────────────────────────
     event = {
         "request_id": request_id,
         "order_id": order.id,
@@ -124,13 +118,18 @@ async def place_order(session: Session, payload: OrderCreate, token: str) -> Ord
         "total_price": total_price,
         "product_name": product.get("name", ""),
     }
-    try:
-        r = _get_redis()
-        r.publish("order.created", json.dumps(event))
-        logger.info("Published order.created event for order #%s", order.id)
-    except redis.RedisError as exc:
-        # Non-fatal — order is already committed; notification is best-effort
-        logger.warning("Failed to publish Redis event: %s", exc)
+
+    outbox_entry = Outbox(
+        event_type="order.created",
+        payload=json.dumps(event),
+        status="pending",
+    )
+    session.add(outbox_entry)
+    session.commit()
+    session.refresh(order)
+
+    # ── Step 5: Notify background publisher ───────────────────────────────────
+    outbox_publisher.notify()
 
     return order
 

@@ -68,7 +68,8 @@ flowchart TD
     %% Inter-Service & Event Communications
     OrderSvc -->|POST /auth/validate| AuthSvc
     OrderSvc -->|GET & PATCH /products| CatalogSvc
-    OrderSvc -->|PUBLISH order.created| RedisDB
+    OrderSvc -->|Atomic Commit: order + outbox| OrderDB
+    OrderSvc -.->|Outbox Background Publisher| RedisDB
     RedisDB -->|SUBSCRIBE order.created| NotifySvc
 ```
 
@@ -76,7 +77,7 @@ flowchart TD
 
 ## 2. Order Placement Sequence Diagram
 
-The sequence diagram below details the synchronous inter-service orchestration and asynchronous event publishing during an order placement call (`POST /orders`).
+The sequence diagram below details the synchronous inter-service orchestration, atomic persistence via the **Transactional Outbox Pattern**, and asynchronous background event publishing during an order placement call (`POST /orders`).
 
 ```mermaid
 sequenceDiagram
@@ -108,19 +109,21 @@ sequenceDiagram
     end
 
     rect rgb(245, 255, 245)
-        note right of OrderSvc: Step 3: Persist Order
-        OrderSvc->>OrderDB: INSERT INTO order (product_id, qty, price, status)
-        OrderDB-->>OrderSvc: Commit Successful (order_id: #1042)
-    end
-
-    rect rgb(255, 240, 245)
-        note right of OrderSvc: Step 4: Event Publication
-        OrderSvc->>Redis: PUBLISH order.created { order_id, email, total }
+        note right of OrderSvc: Step 3: Transactional Outbox (Atomic DB Commit)
+        OrderSvc->>OrderDB: BEGIN TRANSACTION
+        OrderSvc->>OrderDB: INSERT INTO "order" (product_id, qty, customer_email, total_price, status)
+        OrderSvc->>OrderDB: INSERT INTO "outbox" (event_type, payload, status='pending')
+        OrderDB-->>OrderSvc: COMMIT TRANSACTION (Both entities saved atomically)
         OrderSvc-->>Ingress: 201 Created { id: 1042, status: "confirmed" }
         Ingress-->>Client: 201 Created { id: 1042, status: "confirmed" }
     end
 
-    par Asynchronous Notification Processing
+    par Asynchronous Outbox Publisher & Notification Delivery
+        note over OrderSvc, Redis: Background Task with Retry & Exponential Backoff
+        OrderSvc->>OrderDB: SELECT * FROM outbox WHERE status='pending'
+        OrderDB-->>OrderSvc: Pending events list
+        OrderSvc->>Redis: PUBLISH order.created { order_id, email, total }
+        OrderSvc->>OrderDB: UPDATE outbox SET status='published', published_at=NOW()
         Redis-->>NotifySvc: Message Event: order.created
         note right of NotifySvc: Process notification & log email dispatch
     end
@@ -133,8 +136,21 @@ sequenceDiagram
 ### Database-per-Service Isolation
 Each microservice manages its own schema and database (`auth_db`, `catalog_db`, `order_db`). Services interact strictly via defined REST APIs or event contracts, eliminating direct cross-database queries.
 
-### Asynchronous Event-Driven Messaging
-Order creation is decoupled from notification delivery. `order-service` publishes an `order.created` event to Redis. `notification-service` consumes events asynchronously, preserving low latency for order execution.
+### Transactional Outbox Pattern & Reliable Event Publishing
+To prevent the classic **Dual-Write Problem**, `order-service` implements the Transactional Outbox Pattern:
+- **The Problem**: In a distributed system, writing to a database and publishing an event to a message broker (Redis) are two separate network operations. If Redis is unavailable, restarting, or encounters a network partition when an order is saved, publishing directly fails. If the application ignores the failure, the event is permanently lost; if it rolls back the database, valid orders are rejected due to transient messaging glitches.
+- **The Solution**:
+  1. **Atomic Local Transaction**: When an order is placed, `order-service` writes both the `Order` entity and an `Outbox` record (`event_type="order.created"`, JSON payload, `status="pending"`, `retry_count=0`) inside the **exact same database transaction**. Either both persist or neither does.
+  2. **Decoupled Background Publisher**: An asynchronous background task (`OutboxPublisher`) runs in `order-service`'s lifespan. It polls unpublished rows (`status="pending"`) from the database, publishes each event to Redis Pub/Sub, and upon successful transmission updates the row to `status="published"` with a `published_at` timestamp.
+  3. **Event-Driven Wakeup (`notify`)**: To avoid polling latency under normal operation, `place_order` signals an internal `asyncio.Event` upon transaction commit, prompting the publisher to dispatch the event immediately (< 1ms).
+  4. **Retry with Exponential Backoff**: If Redis is unreachable, the publisher catches the connection error, increments `retry_count`, records `last_error`, and calculates exponential backoff ($2^{\text{retry}-1}$ seconds, capped at 60s) stored in `next_retry_at`. The polling loop backs off gracefully to avoid saturating CPU and connection pools during broker outages. Once Redis recovers, all pending outbox events are dispatched and marked published.
+
+### At-Least-Once Delivery Trade-Off & Consumer Idempotency
+Guaranteed event publishing via the Transactional Outbox pattern introduces the fundamental trade-off of **At-Least-Once Delivery**:
+- **Why Duplicates Occur**: The publisher can successfully deliver a message to Redis, but experience a process crash, network partition, or database timeout before completing `UPDATE outbox SET status='published'`. Upon recovery or retry, the publisher will re-read the still-pending outbox row and republish the event to Redis.
+- **Consumer Idempotency Obligation**: Because at-least-once delivery guarantees that every event is delivered *at least once* (never lost), consumers must be designed to be idempotent:
+  - Downstream consumers (such as `notification-service`) must handle duplicate event deliveries gracefully without sending duplicate user emails or generating duplicate side effects.
+  - **Idempotency Key Strategy**: Consumers extract the event's unique `request_id` or `order_id` and maintain an idempotency record (e.g. Redis `SET <key> EX 86400 NX` or an `idempotency_keys` database table). If an incoming message key already exists, the consumer safely acknowledges and skips re-processing.
 
 ### Unified Ingress Routing & Rate Limiting
 External traffic is routed through the NGINX Ingress controller using declarative path rules (`/api/auth`, `/api/catalog`, `/api/orders`, `/api/notification`, `/`), providing a single gateway for the entire platform. IP-based rate limiting annotations (`nginx.ingress.kubernetes.io/limit-rpm`) protect authentication endpoints (`/api/auth/login`, `/api/auth/register`) at 100 req/min to prevent brute-force attacks, while enforcing a 300 req/min limit on all other `/api/*` routes.

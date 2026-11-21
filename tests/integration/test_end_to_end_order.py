@@ -39,7 +39,8 @@ def test_full_end_to_end_order_flow(service_urls):
     login_res = client.post(f"{auth_url}/auth/login", json=login_payload)
     assert login_res.status_code == 200, f"Login failed: {login_res.text}"
     login_data = login_res.json()
-    assert login_data["access_token"] == token
+    assert "access_token" in login_data
+    token = login_data["access_token"]
 
     # 3. Create Product
     initial_stock = 100

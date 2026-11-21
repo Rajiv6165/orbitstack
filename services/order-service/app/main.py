@@ -1,4 +1,6 @@
+import asyncio
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -7,6 +9,7 @@ from app.core.logging import RequestTracingMiddleware, setup_json_logging
 from app.core.telemetry import setup_telemetry
 from app.db.session import create_db_and_tables, engine
 from app.routers import orders
+from app.services.outbox_publisher import outbox_publisher
 
 # Initialize structured JSON logging
 setup_json_logging(service_name="order-service")
@@ -15,13 +18,24 @@ setup_json_logging(service_name="order-service")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_db_and_tables()
-    yield
+    publisher_task = None
+    if os.getenv("DISABLE_OUTBOX_PUBLISHER", "false").lower() not in ("true", "1", "yes"):
+        publisher_task = asyncio.create_task(outbox_publisher.run_loop())
+    try:
+        yield
+    finally:
+        if publisher_task:
+            outbox_publisher.stop()
+            try:
+                await publisher_task
+            except asyncio.CancelledError:
+                pass
 
 
 tags_metadata = [
     {
         "name": "orders",
-        "description": "Order placement and status management with inter-service validation and Redis event publishing.",
+        "description": "Order placement and status management with inter-service validation and transactional outbox event publishing.",
     },
     {
         "name": "ops",
@@ -33,7 +47,7 @@ app = FastAPI(
     title="Order Service API",
     description=(
         "**OrbitStack Order Service**\n\n"
-        "Orchestrates order workflow: validates JWT with Auth Service, verifies and reserves stock via Catalog Service, saves to `order_db`, and publishes `order.created` events over Redis Pub/Sub."
+        "Orchestrates order workflow: validates JWT with Auth Service, verifies and reserves stock via Catalog Service, saves to `order_db` with Transactional Outbox pattern, and publishes `order.created` events over Redis Pub/Sub."
     ),
     version="1.0.0",
     openapi_tags=tags_metadata,

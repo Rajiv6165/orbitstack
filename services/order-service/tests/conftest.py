@@ -1,7 +1,11 @@
+import os
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine
 from sqlmodel.pool import StaticPool
+
+# Ensure background outbox publisher does not auto-run against external Redis during unit test suite
+os.environ["DISABLE_OUTBOX_PUBLISHER"] = "true"
 
 from app.db.session import get_session
 from app.main import app
