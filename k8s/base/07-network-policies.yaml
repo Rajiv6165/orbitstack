@@ -41,7 +41,7 @@ spec:
           port: 53
 
 ---
-# Allow NGINX Ingress Controller to route HTTP traffic to frontend (port 80).
+# Allow NGINX Ingress Controller to route HTTP traffic to frontend (containerPort 8080).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -67,7 +67,7 @@ spec:
               app.kubernetes.io/name: ingress-nginx
       ports:
         - protocol: TCP
-          port: 80
+          port: 8080
 
 ---
 # Allow NGINX Ingress Controller to route API traffic to backend services (port 8000).

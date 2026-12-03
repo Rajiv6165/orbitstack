@@ -1,0 +1,121 @@
+name: Kubernetes Smoke Test
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'k8s/**'
+      - 'services/**'
+      - 'frontend/**'
+      - '.github/workflows/k8s-smoke.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'k8s/**'
+      - 'services/**'
+      - 'frontend/**'
+      - '.github/workflows/k8s-smoke.yml'
+  workflow_dispatch:
+
+jobs:
+  k8s-smoke:
+    name: Kind Staging Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create Kind Cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: orbitstack-smoke
+          wait: 120s
+
+      - name: Install Tools (kubeseal & kustomize)
+        run: |
+          KUBESEAL_VERSION=0.27.1
+          curl -sSL "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-amd64.tar.gz" | tar -xz
+          sudo mv kubeseal /usr/local/bin/kubeseal
+
+          KUSTOMIZE_VERSION=v5.5.0
+          curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" | tar -xz
+          sudo mv kustomize /usr/local/bin/kustomize
+
+      - name: Install ingress-nginx & Wait for Readiness
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml
+          kubectl wait --namespace ingress-nginx \
+            --for=condition=ready pod \
+            --selector=app.kubernetes.io/component=controller \
+            --timeout=180s
+
+      - name: Install Sealed Secrets Controller & Wait for Readiness
+        run: |
+          kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.27.1/controller.yaml
+          kubectl rollout status deployment/sealed-secrets-controller -n kube-system --timeout=120s
+
+      - name: Generate SealedSecret for Staging Smoke Test
+        run: |
+          kubectl create secret generic orbitstack-secrets \
+            --namespace orbitstack \
+            --from-literal=POSTGRES_PASSWORD=smoke-postgres-pass \
+            --from-literal=SECRET_KEY=smoke-jwt-secret-key \
+            --from-literal=DATABASE_URL_AUTH=postgresql://postgres:smoke-postgres-pass@pgbouncer.orbitstack.svc.cluster.local:6432/auth_db \
+            --from-literal=DATABASE_URL_CATALOG=postgresql://postgres:smoke-postgres-pass@pgbouncer.orbitstack.svc.cluster.local:6432/catalog_db \
+            --from-literal=DATABASE_URL_ORDER=postgresql://postgres:smoke-postgres-pass@pgbouncer.orbitstack.svc.cluster.local:6432/order_db \
+            --dry-run=client -o yaml | \
+          kubeseal --format=yaml \
+            --controller-name=sealed-secrets-controller \
+            --controller-namespace=kube-system > k8s/base/02-sealed-secret.yaml
+
+      - name: Build All 5 Docker Images Locally
+        run: |
+          docker build -t orbitstack/auth-service:smoke ./services/auth-service
+          docker build -t orbitstack/catalog-service:smoke ./services/catalog-service
+          docker build -t orbitstack/order-service:smoke ./services/order-service
+          docker build -t orbitstack/notification-service:smoke ./services/notification-service
+          docker build -t orbitstack/frontend:smoke ./frontend
+
+      - name: Load Images into Kind Cluster
+        run: |
+          kind load docker-image \
+            orbitstack/auth-service:smoke \
+            orbitstack/catalog-service:smoke \
+            orbitstack/order-service:smoke \
+            orbitstack/notification-service:smoke \
+            orbitstack/frontend:smoke \
+            --name orbitstack-smoke
+
+      - name: Apply Staging Kustomize Overlay
+        run: |
+          (
+            cd k8s/overlays/staging
+            kustomize edit set image \
+              orbitstack/auth-service=orbitstack/auth-service:smoke \
+              orbitstack/catalog-service=orbitstack/catalog-service:smoke \
+              orbitstack/order-service=orbitstack/order-service:smoke \
+              orbitstack/notification-service=orbitstack/notification-service:smoke \
+              orbitstack/frontend=orbitstack/frontend:smoke
+          )
+          kubectl apply -k k8s/overlays/staging
+
+      - name: Wait for All Deployments to Become Available (5m Timeout)
+        run: |
+          kubectl wait --for=condition=Available deployment --all -n orbitstack --timeout=300s
+          kubectl get pods,deployments -n orbitstack -o wide
+
+      - name: Dump Non-Ready Pod Diagnostics on Failure
+        if: failure()
+        run: |
+          echo "=== Pod Status ==="
+          kubectl get pods,deployments,events -n orbitstack -o wide || true
+          echo "=== Non-Ready Pod Describe & Logs ==="
+          NON_READY=$(kubectl get pods -n orbitstack --no-headers | awk '$2 !~ /^([0-9]+)\/\1$/ || $3 != "Running" {print $1}')
+          for pod in $NON_READY; do
+            echo "--- kubectl describe pod/$pod ---"
+            kubectl describe pod "$pod" -n orbitstack || true
+            echo "--- kubectl logs pod/$pod ---"
+            kubectl logs "$pod" -n orbitstack --all-containers --tail=200 || true
+            echo "--- kubectl logs --previous pod/$pod ---"
+            kubectl logs "$pod" -n orbitstack --all-containers --previous --tail=200 || true
+          done
