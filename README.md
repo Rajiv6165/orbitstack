@@ -189,16 +189,15 @@ terraform destroy
 
 ## ☸️ Kubernetes Deployment (`/k8s`)
 
-OrbitStack includes production-grade Kubernetes manifests in `/k8s` for all 5 services (4 backend + 1 frontend) with:
-- **Zero-downtime rolling deploys**: `readinessProbe` and `livenessProbe` on `/health`
-- **Auto-scaling**: `HorizontalPodAutoscaler` for `catalog-service` (CPU-based, 2-10 replicas)
-- **Ingress routing & Rate Limiting**: NGINX Ingress controller with IP-based rate limiting (100 req/min on `/api/auth/login` and `/api/auth/register` to prevent brute-force attacks, 300 req/min on all other `/api/*` endpoints).
-- **Config & Secret Isolation**: Templated secret configuration with isolated namespace `orbitstack`.
+OrbitStack organizes its hardened Kubernetes manifests in `/k8s` using **Kustomize**:
+- **`k8s/base`**: Core namespace, ConfigMap, SealedSecret, PostgreSQL, PgBouncer, Redis, Jaeger, zero-trust `NetworkPolicy` rules, core service Deployments (`securityContext` hardened), and Ingress routes.
+- **`k8s/overlays/staging`**: Single-replica services and reduced CPU/memory/storage limits for lightweight staging environments.
+- **`k8s/overlays/prod`**: Full production topology including `HorizontalPodAutoscaler` (`catalog-service`, 2–10 replicas) and the `order-service-canary` deployment + canary ingress.
 
 > [!TIP]
 > **Production Operations & Incident Response**: For PostgreSQL backup/restore workflows (`pg_dump` / `psql`), manual service scaling (`kubectl scale`), and incident response runbooks, see [`docs/operations.md`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/docs/operations.md).
 
-### Quick Minikube Deploy
+### Quick Minikube Deploy (Kustomize)
 
 ```bash
 # Start minikube with ingress enabled
@@ -214,8 +213,11 @@ docker build -t orbitstack/order-service:latest ./services/order-service
 docker build -t orbitstack/notification-service:latest ./services/notification-service
 docker build -t orbitstack/frontend:latest ./frontend
 
-# Apply all manifests with single command
-kubectl apply -f k8s/ -R
+# Deploy staging overlay (1 replica per service, lower resource limits)
+kubectl apply -k k8s/overlays/staging
+
+# Or deploy production overlay (full replicas, HPA, and order-service canary)
+kubectl apply -k k8s/overlays/prod
 
 # Verify pods & HPA
 kubectl get pods -n orbitstack -w

@@ -81,43 +81,51 @@ jobs:
     env:
       K3S_HOST: ${{ secrets.K3S_HOST }}
       K3S_SSH_KEY: ${{ secrets.K3S_SSH_KEY }}
+      K3S_USER: ${{ secrets.K3S_USER || 'ubuntu' }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Deploy via SSH to k3s
-        uses: appleboy/ssh-action@v1.0.3
-        if: ${{ env.K3S_HOST != '' && env.K3S_SSH_KEY != '' }}
-        with:
-          host: ${{ secrets.K3S_HOST }}
-          username: ${{ secrets.K3S_USER || 'ubuntu' }}
-          key: ${{ secrets.K3S_SSH_KEY }}
-          script: |
-            REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-            TAG="${{ github.sha }}"
+      - name: Install Kustomize
+        run: |
+          KUSTOMIZE_VERSION=v5.5.0
+          curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" | tar -xz
+          sudo mv kustomize /usr/local/bin/kustomize
 
-            kubectl set image deployment/auth-service auth-service=ghcr.io/${REPO_OWNER}/orbitstack-auth-service:${TAG} -n orbitstack
-            kubectl set image deployment/catalog-service catalog-service=ghcr.io/${REPO_OWNER}/orbitstack-catalog-service:${TAG} -n orbitstack
-            
-            if [ "${{ github.event.inputs.promote_order_canary }}" == "true" ]; then
-              echo "🚀 Promoting Order Service Canary to Production Deployment..."
-              kubectl set image deployment/order-service order-service=ghcr.io/${REPO_OWNER}/orbitstack-order-service:${TAG} -n orbitstack
-            else
-              echo "🐥 Deploying Order Service to Canary Deployment (10% traffic)..."
-              kubectl set image deployment/order-service-canary order-service=ghcr.io/${REPO_OWNER}/orbitstack-order-service:${TAG} -n orbitstack
-            fi
-            
-            kubectl set image deployment/notification-service notification-service=ghcr.io/${REPO_OWNER}/orbitstack-notification-service:${TAG} -n orbitstack
-            kubectl set image deployment/frontend frontend=ghcr.io/${REPO_OWNER}/orbitstack-frontend:${TAG} -n orbitstack
+      - name: Update Kustomize Image Tags with Commit SHA
+        run: |
+          REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG="${{ github.sha }}"
+
+          cd k8s/overlays/prod
+          kustomize edit set image \
+            orbitstack/auth-service=ghcr.io/${REPO_OWNER}/orbitstack-auth-service:${TAG} \
+            orbitstack/catalog-service=ghcr.io/${REPO_OWNER}/orbitstack-catalog-service:${TAG} \
+            orbitstack/order-service=ghcr.io/${REPO_OWNER}/orbitstack-order-service:${TAG} \
+            orbitstack/notification-service=ghcr.io/${REPO_OWNER}/orbitstack-notification-service:${TAG} \
+            orbitstack/frontend=ghcr.io/${REPO_OWNER}/orbitstack-frontend:${TAG}
+
+          kustomize build . > /dev/null
+
+      - name: Deploy Kustomize Prod Overlay to k3s via SSH
+        if: ${{ env.K3S_HOST != '' && env.K3S_SSH_KEY != '' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${K3S_SSH_KEY}" > ~/.ssh/k3s_deploy_key
+          chmod 600 ~/.ssh/k3s_deploy_key
+
+          tar -czf - k8s | ssh -i ~/.ssh/k3s_deploy_key -o StrictHostKeyChecking=no "${K3S_USER}@${K3S_HOST}" '
+            set -e
+            mkdir -p /tmp/orbitstack-deploy
+            tar -xzf - -C /tmp/orbitstack-deploy
+            kubectl apply -k /tmp/orbitstack-deploy/k8s/overlays/prod
+            rm -rf /tmp/orbitstack-deploy
 
             kubectl rollout status deployment/auth-service -n orbitstack --timeout=120s
             kubectl rollout status deployment/catalog-service -n orbitstack --timeout=120s
-            
-            if [ "${{ github.event.inputs.promote_order_canary }}" == "true" ]; then
-              kubectl rollout status deployment/order-service -n orbitstack --timeout=120s
-            else
-              kubectl rollout status deployment/order-service-canary -n orbitstack --timeout=120s
-            fi
-            
+            kubectl rollout status deployment/order-service -n orbitstack --timeout=120s
+            kubectl rollout status deployment/order-service-canary -n orbitstack --timeout=120s
             kubectl rollout status deployment/notification-service -n orbitstack --timeout=120s
             kubectl rollout status deployment/frontend -n orbitstack --timeout=120s
+          '
+          rm -f ~/.ssh/k3s_deploy_key

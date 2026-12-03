@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: orbitstack
+
+resources:
+  - ../../base
+  - 12-order-service-canary.yaml
+  - 20-hpa-catalog.yaml

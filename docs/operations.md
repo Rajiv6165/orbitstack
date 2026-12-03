@@ -42,7 +42,7 @@ This runbook documents production operations, database backup and recovery proce
 
 ## 1. PostgreSQL Database Backup Workflow
 
-OrbitStack follows a **database-per-service** isolation pattern. Three logical databases reside within the PostgreSQL deployment ([`k8s/03-postgres.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/03-postgres.yaml)):
+OrbitStack follows a **database-per-service** isolation pattern. Three logical databases reside within the PostgreSQL deployment ([`k8s/base/03-postgres.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/base/03-postgres.yaml)):
 - `auth_db`: User accounts, bcrypt password hashes, and security credentials.
 - `catalog_db`: Product listings, SKUs, pricing, and stock inventory.
 - `order_db`: Historical order records, customer emails, and transactional states.
@@ -213,7 +213,7 @@ kubectl scale deployment frontend -n orbitstack --replicas=3
 
 ### Interactions with HorizontalPodAutoscaler (HPA)
 
-`catalog-service` has an automated `HorizontalPodAutoscaler` enabled ([`k8s/20-hpa-catalog.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/20-hpa-catalog.yaml)) configured with:
+`catalog-service` has an automated `HorizontalPodAutoscaler` enabled in the production overlay ([`k8s/overlays/prod/20-hpa-catalog.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/overlays/prod/20-hpa-catalog.yaml)) configured with:
 - **Min Replicas**: `2`
 - **Max Replicas**: `10`
 - **Target CPU Utilization**: `70%`
@@ -231,8 +231,8 @@ kubectl get hpa -n orbitstack
 # Delete HPA if manual scaling must be fixed permanently during an incident
 kubectl delete hpa hpa-catalog -n orbitstack
 
-# Re-apply HPA manifest when incident is resolved
-kubectl apply -f k8s/20-hpa-catalog.yaml
+# Re-apply HPA manifest (or re-apply prod overlay) when incident is resolved
+kubectl apply -f k8s/overlays/prod/20-hpa-catalog.yaml
 ```
 
 ---
@@ -435,7 +435,7 @@ To encrypt a new secret so it can be safely committed to the repository, you nee
 3. **Seal the Secret**:
    Ensure you are connected to the cluster (so `kubeseal` can fetch the public key from the controller):
    ```bash
-   kubeseal --format=yaml < my-secret.yaml > k8s/02-sealed-secret.yaml
+   kubeseal --format=yaml < my-secret.yaml > k8s/base/02-sealed-secret.yaml
    ```
 
 4. **Clean up**:
@@ -443,13 +443,13 @@ To encrypt a new secret so it can be safely committed to the repository, you nee
 
 ### Updating Secrets
 
-The Sealed Secrets controller seamlessly decrypts `SealedSecret` resources into regular Kubernetes `Secret` resources. When you `kubectl apply -f k8s/02-sealed-secret.yaml`, the controller updates the underlying `orbitstack-secrets` Secret, and pods will continue to consume it as normal. There is no need for init containers or CSI drivers.
+The Sealed Secrets controller seamlessly decrypts `SealedSecret` resources into regular Kubernetes `Secret` resources. When you `kubectl apply -f k8s/base/02-sealed-secret.yaml` (or `kubectl apply -k k8s/overlays/prod`), the controller updates the underlying `orbitstack-secrets` Secret, and pods will continue to consume it as normal. There is no need for init containers or CSI drivers.
 
 ---
 
 ## 6. PgBouncer Connection Pool Operations
 
-PgBouncer serves as the transaction-mode connection pooler for all microservices in the `orbitstack` namespace (`k8s/05-pgbouncer.yaml`).
+PgBouncer serves as the transaction-mode connection pooler for all microservices in the `orbitstack` namespace (`k8s/base/05-pgbouncer.yaml`).
 
 ### Inspecting Active Pools & Clients
 
@@ -510,7 +510,7 @@ OrbitStack's Kubernetes manifests enforce defense-in-depth across network segmen
 
 ### Zero-Trust Network Policies
 
-All pod-to-pod and external traffic in the `orbitstack` namespace is governed by least-privilege `NetworkPolicy` rules defined in [`k8s/07-network-policies.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/07-network-policies.yaml):
+All pod-to-pod and external traffic in the `orbitstack` namespace is governed by least-privilege `NetworkPolicy` rules defined in [`k8s/base/07-network-policies.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/base/07-network-policies.yaml):
 
 1. **Default-Deny Baseline (`default-deny-all`)**: Drops all ingress and egress traffic for every pod in `orbitstack` unless explicitly permitted.
 2. **Cluster DNS (`allow-dns-egress`)**: Permits egress UDP/TCP port `53` strictly to `kube-system` for CoreDNS / `kube-dns` service discovery.
@@ -541,7 +541,7 @@ Every Deployment in `k8s/` enforces hardened Pod and Container `securityContext`
 - **Runtime Seccomp Profile**: Pod-level `seccompProfile.type: RuntimeDefault` restricts system calls to the container runtime's default safe allowlist.
 - **ServiceAccount Token Isolation**: `automountServiceAccountToken: false` prevents mounting Kubernetes API bearer tokens into application pods that do not interact with the control plane.
 - **Read-Only Root Filesystems**: `readOnlyRootFilesystem: true` is enforced across all workloads where supported, backed by size-bounded `emptyDir` mounts for runtime scratch space (`/tmp`, `/var/run/postgresql`, `/data`, `/var/cache/nginx`, `/var/run`).
-  - *Documented Exception — PgBouncer (`k8s/05-pgbouncer.yaml`)*: `edoburu/pgbouncer` dynamically generates `/etc/pgbouncer/pgbouncer.ini` and `/etc/pgbouncer/userlist.txt` inside `/etc/pgbouncer` at startup alongside its packaged `.example` templates; therefore `pgbouncer` sets `readOnlyRootFilesystem: false` while retaining `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, and `capabilities.drop: ["ALL"]`.
+  - *Documented Exception — PgBouncer (`k8s/base/05-pgbouncer.yaml`)*: `edoburu/pgbouncer` dynamically generates `/etc/pgbouncer/pgbouncer.ini` and `/etc/pgbouncer/userlist.txt` inside `/etc/pgbouncer` at startup alongside its packaged `.example` templates; therefore `pgbouncer` sets `readOnlyRootFilesystem: false` while retaining `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, and `capabilities.drop: ["ALL"]`.
 
 ---
 
@@ -553,11 +553,12 @@ All Deployment containers explicitly define `requests` and `limits` for **CPU**,
 
 ### Automated Manifest Validation (CI)
 
-Every pull request and push to `main` runs the `validate-k8s` job in [`.github/workflows/ci.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/ci.yml), executing **`kubeconform -strict`** across all files in `k8s/` (including Bitnami `SealedSecret` CRD schema validation via the Datree CRDs catalog):
+Every pull request and push to `main` runs the `validate-k8s` job in [`.github/workflows/ci.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/ci.yml), rendering `k8s/base`, `k8s/overlays/staging`, and `k8s/overlays/prod` via `kustomize build` and executing **`kubeconform -strict`** across all rendered manifests (including Bitnami `SealedSecret` CRD schema validation via the Datree CRDs catalog):
 
 ```bash
-kubeconform -summary -strict \
-  -schema-location default \
-  -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
-  k8s/
+for target in k8s/base k8s/overlays/staging k8s/overlays/prod; do
+  kustomize build "${target}" | kubeconform -summary -strict \
+    -schema-location default \
+    -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+done
 ```

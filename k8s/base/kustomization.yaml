@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: orbitstack
+
+resources:
+  - 00-namespace.yaml
+  - 01-configmap.yaml
+  - 02-sealed-secret.yaml
+  - 03-postgres.yaml
+  - 04-redis.yaml
+  - 05-pgbouncer.yaml
+  - 06-jaeger.yaml
+  - 07-network-policies.yaml
+  - 10-auth-service.yaml
+  - 11-catalog-service.yaml
+  - 12-order-service.yaml
+  - 13-notification-service.yaml
+  - 14-frontend.yaml
+  - 30-ingress.yaml
