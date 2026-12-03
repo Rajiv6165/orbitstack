@@ -32,6 +32,11 @@ This runbook documents production operations, database backup and recovery proce
   - [Inspecting Active Pools & Clients](#inspecting-active-pools--clients)
   - [Common Diagnostic Queries](#common-diagnostic-queries)
   - [Reloading Configuration & Graceful Restart](#reloading-configuration--graceful-restart)
+- [7. Kubernetes Security Posture & Hardening](#7-kubernetes-security-posture--hardening)
+  - [Zero-Trust Network Policies](#zero-trust-network-policies)
+  - [Pod & Container Security Contexts](#pod--container-security-contexts)
+  - [Resource Quotas & Ephemeral Storage Bounds](#resource-quotas--ephemeral-storage-bounds)
+  - [Automated Manifest Validation (CI)](#automated-manifest-validation-ci)
 
 ---
 
@@ -495,4 +500,64 @@ kubectl exec -n orbitstack deploy/pgbouncer -- psql -h 127.0.0.1 -p 6432 -U post
 # Graceful rollout restart if upgrading PgBouncer image or altering deployment specs
 kubectl rollout restart deployment/pgbouncer -n orbitstack
 kubectl rollout status deployment/pgbouncer -n orbitstack
+```
+
+---
+
+## 7. Kubernetes Security Posture & Hardening
+
+OrbitStack's Kubernetes manifests enforce defense-in-depth across network segmentation, container privilege boundaries, resource governance, and CI schema validation.
+
+### Zero-Trust Network Policies
+
+All pod-to-pod and external traffic in the `orbitstack` namespace is governed by least-privilege `NetworkPolicy` rules defined in [`k8s/07-network-policies.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/07-network-policies.yaml):
+
+1. **Default-Deny Baseline (`default-deny-all`)**: Drops all ingress and egress traffic for every pod in `orbitstack` unless explicitly permitted.
+2. **Cluster DNS (`allow-dns-egress`)**: Permits egress UDP/TCP port `53` strictly to `kube-system` for CoreDNS / `kube-dns` service discovery.
+3. **Ingress Routing (`allow-ingress-to-frontend`, `allow-ingress-to-services`)**: Allows traffic from the NGINX Ingress Controller (`ingress-nginx`) solely to `frontend` (TCP `80`) and backend API services (TCP `8000`).
+4. **Inter-Service Orchestration (`allow-order-egress-to-auth-catalog`, `allow-auth-catalog-ingress-from-order`)**: Restricts `order-service` and `order-service-canary` outbound API calls strictly to `auth-service` and `catalog-service` on TCP `8000`.
+5. **Database Isolation (`allow-services-egress-to-pgbouncer`, `allow-pgbouncer-traffic`, `allow-postgres-ingress-from-pgbouncer`)**: Only database-backed services (`auth-service`, `catalog-service`, `order-service`, `order-service-canary`) may reach `pgbouncer` on TCP `6432`, and **only `pgbouncer`** may communicate with `postgres` on TCP `5432`. Neither `frontend` nor `notification-service` has network paths to the database tier.
+6. **Redis Pub/Sub Isolation (`allow-order-notification-egress-to-redis`, `allow-redis-ingress-from-order-notification`)**: Restricts Redis TCP `6379` access exclusively to `order-service`, `order-service-canary`, and `notification-service`.
+7. **Observability Egress (`allow-services-egress-to-jaeger`, `allow-jaeger-ingress-from-services`, `allow-monitoring-scrape`)**: Permits OTLP trace exports from backend microservices to `jaeger` (TCP `4317`/`4318`) and Prometheus metrics scraping from the `monitoring` namespace (TCP `8000`).
+
+#### Verifying Network Policies in Cluster
+```bash
+# List active network policies in orbitstack
+kubectl get networkpolicies -n orbitstack
+
+# Inspect detailed policy rules
+kubectl describe networkpolicy default-deny-all -n orbitstack
+```
+
+---
+
+### Pod & Container Security Contexts
+
+Every Deployment in `k8s/` enforces hardened Pod and Container `securityContext` settings aligned with the Kubernetes **Restricted** Pod Security Standard:
+
+- **Non-Root Execution**: `runAsNonRoot: true` paired with explicit numeric `runAsUser`, `runAsGroup`, and `fsGroup` IDs (`999` for Python microservices, `1001` for `frontend`, `70` for `postgres`/`pgbouncer`, `999:1000` for `redis`, `10001` for `jaeger`) so kubelet enforces non-root UID verification without ambiguity.
+- **No Privilege Escalation**: `allowPrivilegeEscalation: false` prevents child processes from gaining elevated privileges via `setuid`/`setgid` binaries.
+- **Zero Linux Capabilities**: `capabilities.drop: ["ALL"]` removes all Linux kernel capabilities (including `CAP_NET_RAW`, `CAP_SYS_ADMIN`, etc.).
+- **Runtime Seccomp Profile**: Pod-level `seccompProfile.type: RuntimeDefault` restricts system calls to the container runtime's default safe allowlist.
+- **ServiceAccount Token Isolation**: `automountServiceAccountToken: false` prevents mounting Kubernetes API bearer tokens into application pods that do not interact with the control plane.
+- **Read-Only Root Filesystems**: `readOnlyRootFilesystem: true` is enforced across all workloads where supported, backed by size-bounded `emptyDir` mounts for runtime scratch space (`/tmp`, `/var/run/postgresql`, `/data`, `/var/cache/nginx`, `/var/run`).
+  - *Documented Exception — PgBouncer (`k8s/05-pgbouncer.yaml`)*: `edoburu/pgbouncer` dynamically generates `/etc/pgbouncer/pgbouncer.ini` and `/etc/pgbouncer/userlist.txt` inside `/etc/pgbouncer` at startup alongside its packaged `.example` templates; therefore `pgbouncer` sets `readOnlyRootFilesystem: false` while retaining `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, and `capabilities.drop: ["ALL"]`.
+
+---
+
+### Resource Quotas & Ephemeral Storage Bounds
+
+All Deployment containers explicitly define `requests` and `limits` for **CPU**, **Memory**, and **Ephemeral Storage** (with `sizeLimit` bounds on `emptyDir` scratch volumes) to prevent noisy-neighbor resource exhaustion, guarantee QoS scheduling predictability, and ensure HPA CPU utilization calculations remain deterministic.
+
+---
+
+### Automated Manifest Validation (CI)
+
+Every pull request and push to `main` runs the `validate-k8s` job in [`.github/workflows/ci.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/ci.yml), executing **`kubeconform -strict`** across all files in `k8s/` (including Bitnami `SealedSecret` CRD schema validation via the Datree CRDs catalog):
+
+```bash
+kubeconform -summary -strict \
+  -schema-location default \
+  -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+  k8s/
 ```

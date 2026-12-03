@@ -1,0 +1,428 @@
+# Default-deny NetworkPolicy and least-privilege allow rules for the orbitstack namespace.
+# Requires a CNI plugin supporting Kubernetes NetworkPolicy (e.g. Calico, Cilium, or k3s kube-router).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: default-deny-all
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+# Allow all pods in orbitstack to resolve cluster DNS via kube-dns / CoreDNS in kube-system.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-dns-egress
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+# Allow NGINX Ingress Controller to route HTTP traffic to frontend (port 80).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-frontend
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-ingress-to-frontend
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+# Allow NGINX Ingress Controller to route API traffic to backend services (port 8000).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-services
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-ingress-to-services
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - catalog-service
+          - order-service
+          - order-service-canary
+          - notification-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
+# Allow Prometheus in the monitoring namespace to scrape /metrics on backend services.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring-scrape
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-monitoring-scrape
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - catalog-service
+          - order-service
+          - order-service-canary
+          - notification-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
+# Allow order-service (and canary) egress to auth-service and catalog-service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-order-egress-to-auth-catalog
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-order-egress-to-auth-catalog
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - order-service
+          - order-service-canary
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - auth-service
+                  - catalog-service
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
+# Allow auth-service and catalog-service ingress from order-service (and canary).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-auth-catalog-ingress-from-order
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-auth-catalog-ingress-from-order
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - catalog-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - order-service
+                  - order-service-canary
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
+# Allow database-backed services egress to PgBouncer (port 6432).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-egress-to-pgbouncer
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-services-egress-to-pgbouncer
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - catalog-service
+          - order-service
+          - order-service-canary
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: pgbouncer
+      ports:
+        - protocol: TCP
+          port: 6432
+
+---
+# Allow PgBouncer ingress from database-backed services and egress to PostgreSQL.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-pgbouncer-traffic
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-pgbouncer-traffic
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: pgbouncer
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - auth-service
+                  - catalog-service
+                  - order-service
+                  - order-service-canary
+      ports:
+        - protocol: TCP
+          port: 6432
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+# Allow PostgreSQL ingress strictly from PgBouncer (port 5432).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-ingress-from-pgbouncer
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-postgres-ingress-from-pgbouncer
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: pgbouncer
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+# Allow order-service (and canary) and notification-service egress to Redis (port 6379).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-order-notification-egress-to-redis
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-order-notification-egress-to-redis
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - order-service
+          - order-service-canary
+          - notification-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+
+---
+# Allow Redis ingress strictly from order-service (and canary) and notification-service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis-ingress-from-order-notification
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-redis-ingress-from-order-notification
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - order-service
+                  - order-service-canary
+                  - notification-service
+      ports:
+        - protocol: TCP
+          port: 6379
+
+---
+# Allow microservices to export OpenTelemetry spans to Jaeger (OTLP gRPC 4317 / HTTP 4318).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-egress-to-jaeger
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-services-egress-to-jaeger
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - catalog-service
+          - order-service
+          - order-service-canary
+          - notification-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: jaeger
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+
+---
+# Allow Jaeger ingress for OTLP spans from microservices (and UI access via port-forward/monitoring).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-jaeger-ingress-from-services
+  namespace: orbitstack
+  labels:
+    app.kubernetes.io/name: allow-jaeger-ingress-from-services
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: jaeger
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - auth-service
+                  - catalog-service
+                  - order-service
+                  - order-service-canary
+                  - notification-service
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
