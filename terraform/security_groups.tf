@@ -1,4 +1,6 @@
 resource "aws_security_group" "k3s_node" {
+  #checkov:skip=CKV_AWS_260:Port 80 is intentionally open to 0.0.0.0/0 for public HTTP ingress to the NGINX Ingress Controller.
+  #checkov:skip=CKV_AWS_382:Outbound 0.0.0.0/0 egress is required for k3s installation, OS package updates, Helm repos, and pulling container images from ghcr.io.
   name        = "orbitstack-k3s-sg-${var.environment}"
   description = "Security group for OrbitStack k3s cluster node"
   vpc_id      = aws_vpc.main.id

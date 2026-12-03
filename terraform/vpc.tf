@@ -1,11 +1,21 @@
 # VPC Definition
 resource "aws_vpc" "main" {
+  #checkov:skip=CKV2_AWS_11:VPC Flow Logs incur CloudWatch/S3 ingestion charges and are intentionally omitted for this low-cost single-node demo environment.
   cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
   enable_dns_support   = true
 
   tags = {
     Name = "orbitstack-vpc-${var.environment}"
+  }
+}
+
+# Restrict all traffic on the VPC's default security group
+resource "aws_default_security_group" "default" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "orbitstack-default-sg-restricted-${var.environment}"
   }
 }
 
@@ -20,6 +30,7 @@ resource "aws_internet_gateway" "gw" {
 
 # Public Subnets
 resource "aws_subnet" "public" {
+  #checkov:skip=CKV_AWS_130:Public subnets auto-assign public IPs so the single-node k3s cluster and ingress do not require NAT Gateways (~$32/mo savings).
   count                   = length(var.public_subnet_cidrs)
   vpc_id                  = aws_vpc.main.id
   cidr_block              = var.public_subnet_cidrs[count.index]
@@ -27,9 +38,9 @@ resource "aws_subnet" "public" {
   map_public_ip_on_launch = true
 
   tags = {
-    Name                                           = "orbitstack-public-subnet-${count.index + 1}"
-    "kubernetes.io/role/elb"                       = "1"
-    "kubernetes.io/cluster/orbitstack-k3s"         = "shared"
+    Name                                   = "orbitstack-public-subnet-${count.index + 1}"
+    "kubernetes.io/role/elb"               = "1"
+    "kubernetes.io/cluster/orbitstack-k3s" = "shared"
   }
 }
 
@@ -41,9 +52,9 @@ resource "aws_subnet" "private" {
   availability_zone = var.availability_zones[count.index]
 
   tags = {
-    Name                                           = "orbitstack-private-subnet-${count.index + 1}"
-    "kubernetes.io/role/internal-elb"              = "1"
-    "kubernetes.io/cluster/orbitstack-k3s"         = "shared"
+    Name                                   = "orbitstack-private-subnet-${count.index + 1}"
+    "kubernetes.io/role/internal-elb"      = "1"
+    "kubernetes.io/cluster/orbitstack-k3s" = "shared"
   }
 }
 

@@ -16,12 +16,20 @@ data "aws_ami" "ubuntu" {
 
 # EC2 Instance running lightweight k3s Kubernetes
 resource "aws_instance" "k3s_node" {
-  ami                  = data.aws_ami.ubuntu.id
-  instance_type        = var.instance_type
-  subnet_id            = aws_subnet.public[0].id
+  #checkov:skip=CKV_AWS_126:Basic 5-minute EC2 monitoring is used instead of paid 1-minute detailed monitoring; cluster-level metrics are collected via Prometheus in k3s to keep demo costs minimal.
+  ami                    = data.aws_ami.ubuntu.id
+  instance_type          = var.instance_type
+  subnet_id              = aws_subnet.public[0].id
   vpc_security_group_ids = [aws_security_group.k3s_node.id]
-  iam_instance_profile = aws_iam_instance_profile.k3s_node.name
-  key_name             = var.ssh_key_name != "" ? var.ssh_key_name : null
+  iam_instance_profile   = aws_iam_instance_profile.k3s_node.name
+  key_name               = var.ssh_key_name != "" ? var.ssh_key_name : null
+  ebs_optimized          = true
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
 
   root_block_device {
     volume_size           = 30
@@ -38,9 +46,13 @@ resource "aws_instance" "k3s_node" {
               apt-get update -y
               apt-get install -y curl git apt-transport-https ca-certificates software-properties-common
 
+              # Fetch public IP via IMDSv2
+              IMDS_TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+              PUBLIC_IP=$(curl -s -H "X-aws-ec2-metadata-token: $${IMDS_TOKEN}" http://169.254.169.254/latest/meta-data/public-ipv4)
+
               # Install lightweight single-node k3s cluster
               # Write kubeconfig with 644 permissions for remote retrieval
-              curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644 --tls-san $(curl -s http://169.254.169.254/latest/meta-data/public-ipv4)" sh -
+              curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644 --tls-san $${PUBLIC_IP}" sh -
 
               # Wait for k3s node to reach Ready state
               echo "Waiting for k3s cluster readiness..."

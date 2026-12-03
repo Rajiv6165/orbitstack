@@ -47,7 +47,7 @@ variable "ssh_key_name" {
 }
 
 variable "allowed_ssh_cidr" {
-  description = "Allowed CIDR block for SSH access (e.g. your IP/32)"
+  description = "Allowed CIDR block for SSH/API access (override in terraform.tfvars with your IP/32 or use SSM Session Manager)"
   type        = string
-  default     = "0.0.0.0/0"
+  default     = "203.0.113.25/32"
 }
