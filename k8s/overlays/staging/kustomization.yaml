@@ -12,16 +12,16 @@ patches:
 images:
 - name: orbitstack/auth-service
   newName: ghcr.io/rajiv6165/orbitstack-auth-service
-  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+  newTag: 95e05b7df8ee7d894036ebaf81b1b5bf6150864b
 - name: orbitstack/catalog-service
   newName: ghcr.io/rajiv6165/orbitstack-catalog-service
-  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+  newTag: 95e05b7df8ee7d894036ebaf81b1b5bf6150864b
 - name: orbitstack/frontend
   newName: ghcr.io/rajiv6165/orbitstack-frontend
-  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+  newTag: 95e05b7df8ee7d894036ebaf81b1b5bf6150864b
 - name: orbitstack/notification-service
   newName: ghcr.io/rajiv6165/orbitstack-notification-service
-  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+  newTag: 95e05b7df8ee7d894036ebaf81b1b5bf6150864b
 - name: orbitstack/order-service
   newName: ghcr.io/rajiv6165/orbitstack-order-service
-  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+  newTag: 95e05b7df8ee7d894036ebaf81b1b5bf6150864b
