@@ -392,3 +392,39 @@ Click on any span (such as `order-service: POST /orders/` or `auth-service: POST
 - `db.system`: `postgresql`.
 - `db.statement`: Parametrized SQL statement executed on the database.
 
+---
+
+## 6. GitOps Continuous Delivery (Argo CD + Kustomize)
+
+OrbitStack uses a **pull-based GitOps** deployment model powered by **Argo CD** and **Kustomize**, eliminating direct SSH access or long-lived cluster credentials in CI pipelines.
+
+### 6.1 GitOps Delivery Flow
+
+```mermaid
+flowchart LR
+    Dev["Developer"] -->|1. Push code to main| GHRepo["GitHub Repository\n(Rajiv6165/orbitstack)"]
+    GHRepo -->|2. Trigger Deploy workflow| CI["GitHub Actions\n(build-and-push)"]
+    CI -->|3. Build & push images\n(:sha & :latest)| GHCR["GitHub Container Registry\n(ghcr.io)"]
+    CI -->|4. kustomize edit set image\n& commit [skip ci]| Overlay["k8s/overlays/staging\n(kustomization.yaml)"]
+    Overlay -.->|Stored in| GHRepo
+
+    subgraph K3s["AWS EC2 k3s Cluster"]
+        ArgoCD["Argo CD Controller\n(ns: argocd)"]
+        OrbitNS["orbitstack Namespace\n(Deployments, Services, Ingress)"]
+        ArgoCD -->|5. Poll / watch main\nk8s/overlays/staging| GHRepo
+        ArgoCD -->|6. Kustomize render &\nautomated sync + self-heal| OrbitNS
+        OrbitNS -->|7. Pull SHA-pinned images| GHCR
+    end
+```
+
+### 6.2 How It Works
+
+1. **CI Builds & Commits Desired State ([`.github/workflows/deploy.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/deploy.yml))**:
+   - The `build-and-push` matrix builds Docker images for all 5 components (`auth-service`, `catalog-service`, `order-service`, `notification-service`, `frontend`) and pushes them to `ghcr.io` tagged with `${{ github.sha }}` and `latest`.
+   - The `update-gitops-overlay` job runs `kustomize edit set image` in `k8s/overlays/staging` (or `prod` via `workflow_dispatch`) and commits the updated `kustomization.yaml` with `[skip ci]` to prevent recursive workflow runs.
+2. **Argo CD Bootstrap ([`terraform/ec2_k3s.tf`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/terraform/ec2_k3s.tf))**:
+   - During EC2 instance provisioning, `user_data` installs Helm and bootstraps Argo CD into the `argocd` namespace via `helm upgrade --install argocd argo/argo-cd`, then registers [`k8s/argocd/application-staging.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/argocd/application-staging.yaml).
+3. **Automated Sync & Self-Heal ([`k8s/argocd/application-staging.yaml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/argocd/application-staging.yaml))**:
+   - `orbitstack-staging` watches `k8s/overlays/staging` on `main`.
+   - `automated.prune: true` removes orphaned resources deleted from Git, and `automated.selfHeal: true` automatically reverts manual out-of-band `kubectl` edits so the live cluster continuously converges to Git state.
+

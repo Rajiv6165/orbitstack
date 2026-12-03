@@ -52,7 +52,24 @@ resource "aws_instance" "k3s_node" {
               echo "Installing Sealed Secrets controller..."
               /usr/local/bin/kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.27.1/controller.yaml
 
-              echo "k3s cluster is online and ready for OrbitStack deployments!"
+              # Install Helm and bootstrap Argo CD for GitOps continuous delivery
+              echo "Installing Helm..."
+              curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+              export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+
+              echo "Bootstrapping Argo CD via Helm..."
+              helm repo add argo https://argoproj.github.io/argo-helm
+              helm repo update
+              helm upgrade --install argocd argo/argo-cd \
+                --namespace argocd \
+                --create-namespace \
+                --wait \
+                --timeout 300s
+
+              echo "Registering OrbitStack staging Argo CD Application..."
+              /usr/local/bin/kubectl apply -f https://raw.githubusercontent.com/Rajiv6165/orbitstack/main/k8s/argocd/application-staging.yaml
+
+              echo "k3s cluster with Sealed Secrets and Argo CD is online and ready!"
               EOF
 
   tags = {

@@ -553,7 +553,7 @@ All Deployment containers explicitly define `requests` and `limits` for **CPU**,
 
 ### Automated Manifest Validation (CI)
 
-Every pull request and push to `main` runs the `validate-k8s` job in [`.github/workflows/ci.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/ci.yml), rendering `k8s/base`, `k8s/overlays/staging`, and `k8s/overlays/prod` via `kustomize build` and executing **`kubeconform -strict`** across all rendered manifests (including Bitnami `SealedSecret` CRD schema validation via the Datree CRDs catalog):
+Every pull request and push to `main` runs the `validate-k8s` job in [`.github/workflows/ci.yml`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/.github/workflows/ci.yml), rendering `k8s/base`, `k8s/overlays/staging`, and `k8s/overlays/prod` via `kustomize build` and executing **`kubeconform -strict`** across all rendered manifests and [`k8s/argocd/`](file:///c:/Users/rajiv/OneDrive/Desktop/Projects/Main%20Projects/Orbitstack/k8s/argocd) (including Bitnami `SealedSecret` and Argo CD `Application` CRD schemas via the Datree CRDs catalog):
 
 ```bash
 for target in k8s/base k8s/overlays/staging k8s/overlays/prod; do
@@ -561,4 +561,9 @@ for target in k8s/base k8s/overlays/staging k8s/overlays/prod; do
     -schema-location default \
     -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 done
+
+kubeconform -summary -strict \
+  -schema-location default \
+  -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+  k8s/argocd/
 ```
