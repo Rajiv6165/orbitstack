@@ -4,8 +4,24 @@ kind: Kustomization
 namespace: orbitstack
 
 resources:
-  - ../../base
+- ../../base
 
 patches:
-  - path: patch-replicas.yaml
-  - path: patch-resources.yaml
+- path: patch-replicas.yaml
+- path: patch-resources.yaml
+images:
+- name: orbitstack/auth-service
+  newName: ghcr.io/rajiv6165/orbitstack-auth-service
+  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+- name: orbitstack/catalog-service
+  newName: ghcr.io/rajiv6165/orbitstack-catalog-service
+  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+- name: orbitstack/frontend
+  newName: ghcr.io/rajiv6165/orbitstack-frontend
+  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+- name: orbitstack/notification-service
+  newName: ghcr.io/rajiv6165/orbitstack-notification-service
+  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
+- name: orbitstack/order-service
+  newName: ghcr.io/rajiv6165/orbitstack-order-service
+  newTag: bbd3571663aa213c2f8b640e0f8e86b26165f80c
