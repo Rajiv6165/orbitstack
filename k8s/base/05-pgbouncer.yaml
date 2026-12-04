@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: pgbouncer
-          image: edoburu/pgbouncer:latest
+          image: edoburu/pgbouncer:v1.24.1-p1
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

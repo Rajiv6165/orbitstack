@@ -19,7 +19,7 @@ services:
       retries: 15
 
   pgbouncer:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.24.1-p1
     container_name: orbitstack-test-pgbouncer
     environment:
       DB_HOST: postgres
@@ -63,7 +63,7 @@ services:
       retries: 10
 
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.63.0
     container_name: orbitstack-test-jaeger
     ports:
       - "16686:16686"

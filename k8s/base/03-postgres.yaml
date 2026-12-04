@@ -9,6 +9,8 @@ metadata:
     app.kubernetes.io/part-of: orbitstack-platform
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: postgres
@@ -94,7 +96,8 @@ spec:
               mountPath: /tmp
       volumes:
         - name: postgres-storage
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: postgres-pvc
         - name: init-script
           configMap:
             name: postgres-init-script
@@ -122,3 +125,20 @@ spec:
       name: postgres
   selector:
     app: postgres
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: orbitstack
+  labels:
+    app: postgres
+    app.kubernetes.io/name: postgres-pvc
+    app.kubernetes.io/part-of: orbitstack-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
